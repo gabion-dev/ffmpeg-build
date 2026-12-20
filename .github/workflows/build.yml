@@ -1,0 +1,513 @@
+# .github/workflows/build.yml
+name: Build FFmpeg
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: 'Revision of this recipe for the FFmpeg release of build/versions.sh (1, 2, …). Raise it when the recipe, dav1d or the build image changed and the FFmpeg release did not'
+        required: true
+        default: '1'
+      publish:
+        description: 'yes: publish the release on GitHub and Maven Central once every check passed. no: build and check only'
+        required: true
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+        default: 'no'
+
+permissions:
+  contents: read
+
+# =============================================================================
+# ffmpeg and ffprobe built from FFmpeg's release tag with only what the file
+# parser of a Gabion application reads (build/components.sh). FFmpeg releases
+# source code only; built here, the programs carry what that parser asks of
+# them and nothing else — no network, no devices — because they are handed
+# files nobody vouches for.
+#
+# The scripts in build/ do the work, here and on a developer machine alike.
+# The Linux programs are built inside Alpine and are static; the macOS ones
+# link nothing but macOS itself. Each is built on a machine of its own
+# architecture.
+#
+# A release is published only when every program passed the launch check
+# on a machine of its own system and architecture: it read a recording of
+# every container and codec build/make-samples.sh makes and refused a
+# playlist and a network address. Publishing is asked for explicitly; a
+# run without it builds and checks, and leaves nothing behind.
+# =============================================================================
+
+jobs:
+  # A published release is pinned elsewhere — by the checksums of its
+  # archives, by its version on Maven Central, which never takes a version
+  # back: a revision that is out is never built again. A changed recipe is
+  # a new revision.
+  revision:
+    runs-on: ubuntu-24.04
+    outputs:
+      ffmpeg: ${{ steps.versions.outputs.ffmpeg }}
+      version: ${{ steps.versions.outputs.version }}
+      release_tag: ${{ steps.versions.outputs.release_tag }}
+      program_version: ${{ steps.versions.outputs.program_version }}
+    steps:
+      - name: Check out the recipe
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: What is built
+        id: versions
+        env:
+          REVISION: ${{ github.event.inputs.revision }}
+        run: |
+          set -euo pipefail
+          case "${REVISION}" in
+            ''|*[!0-9]*) echo "ERROR: the revision is a number, not '${REVISION}'" >&2; exit 1 ;;
+          esac
+          . build/versions.sh
+          {
+            echo "ffmpeg=${FFMPEG_VERSION}"
+            echo "version=${FFMPEG_VERSION}-r${REVISION}"
+            echo "release_tag=n${FFMPEG_VERSION}-r${REVISION}"
+            echo "program_version=${FFMPEG_VERSION}-gabion-r${REVISION}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: The revision is not released yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.versions.outputs.release_tag }}
+          VERSION: ${{ steps.versions.outputs.version }}
+        run: |
+          set -euo pipefail
+          STATUS="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/${RELEASE_TAG}")"
+          case "${STATUS}" in
+            404) echo "${RELEASE_TAG} has no release yet" ;;
+            200)
+              echo "ERROR: ${RELEASE_TAG} is already released; its archives are pinned by" \
+                "checksum and are never rebuilt. Raise the revision for a changed recipe." >&2
+              exit 1 ;;
+            *)
+              echo "ERROR: could not tell whether ${RELEASE_TAG} is released (HTTP ${STATUS})" >&2
+              exit 1 ;;
+          esac
+          POM="https://repo1.maven.org/maven2/dev/gabion/ffmpeg-linux-x64/${VERSION}/ffmpeg-linux-x64-${VERSION}.pom"
+          STATUS="$(curl --silent --output /dev/null --write-out '%{http_code}' "${POM}")"
+          case "${STATUS}" in
+            404) echo "${VERSION} is not on Maven Central yet" ;;
+            200)
+              echo "ERROR: ${VERSION} is on Maven Central already, and Central never takes a" \
+                "version back. Raise the revision." >&2
+              exit 1 ;;
+            *)
+              echo "ERROR: could not tell whether ${VERSION} is on Maven Central (HTTP ${STATUS})" >&2
+              exit 1 ;;
+          esac
+
+  # The recordings every launch check reads, made once by the FFmpeg of
+  # the distribution: the programs under test hold no encoder for them.
+  samples:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the recipe
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The distribution's FFmpeg
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+
+      - name: Make the recordings
+        run: bash build/make-samples.sh samples
+
+      - name: Upload the recordings
+        uses: actions/upload-artifact@v7
+        with:
+          name: samples
+          path: samples/
+
+  build-linux:
+    needs: [revision]
+    # Built inside Alpine, whose C library links statically: the programs
+    # ask nothing of the server — no library, no version of glibc — and run
+    # on distributions with glibc and with musl alike. Both architectures
+    # build on native runners; the source is fetched on the runner, and the
+    # build itself needs no network beyond Alpine's packages.
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out the recipe
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the pinned sources
+        run: bash build/prepare-source.sh source
+
+      - name: Build inside Alpine
+        env:
+          REVISION: ${{ github.event.inputs.revision }}
+        run: |
+          set -euo pipefail
+          . build/versions.sh
+          docker run --rm --volume "${PWD}:/recipe" --workdir /recipe --env REVISION \
+            "alpine:${ALPINE_VERSION}@${ALPINE_DIGEST}" sh -euc '
+              apk add --no-cache bash build-base binutils musl-utils nasm meson pkgconf
+              bash build/build.sh source "${REVISION}" dist
+            '
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/
+
+  build-macos:
+    needs: [revision]
+    # macOS has no static system library and needs none: the programs link
+    # what every macOS has and nothing else, and run from the macOS of
+    # build/versions.sh on. Each architecture builds on its own machine.
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-14
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out the recipe
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build tools
+        run: brew install meson ninja nasm pkgconf
+
+      - name: Fetch the pinned sources
+        run: bash build/prepare-source.sh source
+
+      - name: Build
+        env:
+          REVISION: ${{ github.event.inputs.revision }}
+        run: bash build/build.sh source "${REVISION}" dist
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-darwin-${{ matrix.arch }}
+          path: dist/
+
+  # The launch check: every archive is unpacked on a machine of its own
+  # architecture, and its programs read the recordings. The Linux programs
+  # run on the runner and inside clean containers of the oldest and newest
+  # distributions a server may run, with glibc and with musl, each with
+  # nothing installed; the macOS ones on the two newest releases.
+  verify-linux:
+    needs: [revision, samples, build-linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            images: "ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:12 debian:13 rockylinux/rockylinux:9 fedora:latest amazonlinux:2023 archlinux:latest alpine:latest"
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            images: "ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:12 debian:13 rockylinux/rockylinux:9 fedora:latest amazonlinux:2023 alpine:latest"
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out the recipe
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the archive
+        uses: actions/download-artifact@v8
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist
+
+      - name: Download the recordings
+        uses: actions/download-artifact@v8
+        with:
+          name: samples
+          path: samples
+
+      - name: Read the recordings on the runner and in clean containers
+        env:
+          FFMPEG: ${{ needs.revision.outputs.ffmpeg }}
+          PROGRAM_VERSION: ${{ needs.revision.outputs.program_version }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="ffmpeg_${FFMPEG}_linux_${{ matrix.arch }}.tar.gz"
+          (cd dist && sha256sum --check "${ARCHIVE}.sha256")
+          mkdir -p t/programs
+          tar -xzf "dist/${ARCHIVE}" -C t/programs
+          cp -R samples t/samples
+          cp build/launch-check.sh t/
+          sh t/launch-check.sh t/programs "${PROGRAM_VERSION}" t/samples
+          for IMAGE in ${{ matrix.images }}; do
+            echo "::group::${IMAGE}"
+            docker run --rm --volume "${PWD}/t:/t:ro" "${IMAGE}" \
+              sh /t/launch-check.sh /t/programs "${PROGRAM_VERSION}" /t/samples
+            echo "::endgroup::"
+          done
+
+  verify-macos:
+    needs: [revision, samples, build-macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-26-intel
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out the recipe
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the archive
+        uses: actions/download-artifact@v8
+        with:
+          name: release-darwin-${{ matrix.arch }}
+          path: dist
+
+      - name: Download the recordings
+        uses: actions/download-artifact@v8
+        with:
+          name: samples
+          path: samples
+
+      - name: Read the recordings
+        env:
+          FFMPEG: ${{ needs.revision.outputs.ffmpeg }}
+          PROGRAM_VERSION: ${{ needs.revision.outputs.program_version }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="ffmpeg_${FFMPEG}_darwin_${{ matrix.arch }}.tar.gz"
+          (cd dist && shasum -a 256 --check "${ARCHIVE}.sha256")
+          mkdir programs
+          tar -xzf "dist/${ARCHIVE}" -C programs
+          sh build/launch-check.sh programs "${PROGRAM_VERSION}" samples
+
+  # Published only when asked for, and only after every check: the archives
+  # on GitHub, the same programs as one component a platform on Maven
+  # Central. Central never takes a version back, so the components are
+  # uploaded and validated there first, the GitHub release is made next,
+  # and Central is told to publish last; anything failing before that
+  # drops the deployment.
+  #
+  # Secrets: SIGNING_KEY (the armored private key the components are signed
+  # with) and SIGNING_PASSWORD (its passphrase); CENTRAL_TOKEN_USERNAME and
+  # CENTRAL_TOKEN_PASSWORD (a user token of the Central Portal).
+  release:
+    if: github.event.inputs.publish == 'yes'
+    needs: [revision, verify-linux, verify-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      CENTRAL: https://central.sonatype.com/api/v1/publisher
+      FFMPEG: ${{ needs.revision.outputs.ffmpeg }}
+      VERSION: ${{ needs.revision.outputs.version }}
+      RELEASE_TAG: ${{ needs.revision.outputs.release_tag }}
+      REVISION: ${{ github.event.inputs.revision }}
+    steps:
+      - name: Check out the recipe
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check the files
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum --check ./*.sha256
+          [ "$(ls ./*.tar.gz | wc -l)" = "4" ] || { echo "ERROR: a release is four archives" >&2; exit 1; }
+
+      # What of FFmpeg is built in is the same on every platform, and is
+      # published beside the archives.
+      - name: The list of components
+        run: |
+          set -euo pipefail
+          for ARCHIVE in dist/*.tar.gz; do
+            mkdir -p "listed/$(basename "${ARCHIVE}" .tar.gz)"
+            tar -xzf "${ARCHIVE}" -C "listed/$(basename "${ARCHIVE}" .tar.gz)" components.txt
+          done
+          cp "listed/ffmpeg_${FFMPEG}_linux_x64/components.txt" dist/components.txt
+          for LISTED in listed/*/components.txt; do
+            cmp dist/components.txt "${LISTED}" \
+              || { echo "ERROR: ${LISTED} differs from the Linux x64 list" >&2; exit 1; }
+          done
+
+      - name: Lay out the components for Central
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: bash build/central-bundle.sh dist "${REVISION}" central
+
+      # A signed statement, kept by GitHub, that these archives and jars
+      # come from this workflow at this commit of the recipe; `gh
+      # attestation verify <file> --repo gabion-dev/ffmpeg-build` checks one.
+      - name: Attest the build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            central/layout/dev/gabion/*/*/*.jar
+
+      # Uploaded for validation first. The deployment's identifier goes to
+      # the later steps.
+      - name: Upload the components to Central for validation
+        id: central
+        env:
+          TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          TOKEN="$(printf '%s:%s' "${TOKEN_USERNAME}" "${TOKEN_PASSWORD}" | base64 -w0)"
+          echo "::add-mask::${TOKEN}"
+          echo "TOKEN=${TOKEN}" >> "${GITHUB_ENV}"
+          ID="$(curl --fail-with-body --silent --show-error \
+            --header "Authorization: Bearer ${TOKEN}" \
+            --form "bundle=@central/central-bundle.zip;type=application/octet-stream" \
+            "${CENTRAL}/upload?publishingType=USER_MANAGED&name=ffmpeg-${VERSION}")"
+          echo "Central deployment ${ID}"
+          echo "id=${ID}" >> "${GITHUB_OUTPUT}"
+
+      # Central says how far it has come only when asked; ten seconds
+      # between questions. Validated is the state to go on from; failed
+      # carries its reasons, and they are printed.
+      - name: Wait until Central has validated the components
+        env:
+          ID: ${{ steps.central.outputs.id }}
+        run: |
+          set -euo pipefail
+          while true; do
+            STATUS="$(curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/status?id=${ID}")"
+            STATE="$(jq -r .deploymentState <<<"${STATUS}")"
+            echo "Central: ${STATE}"
+            case "${STATE}" in
+              VALIDATED) exit 0 ;;
+              FAILED) jq . <<<"${STATUS}" >&2; exit 1 ;;
+              PENDING|VALIDATING) sleep 10 ;;
+              *) echo "ERROR: unexpected state ${STATE}" >&2; jq . <<<"${STATUS}" >&2; exit 1 ;;
+            esac
+          done
+
+      - name: Release notes
+        run: |
+          set -euo pipefail
+          . build/versions.sh
+          {
+            echo "\`ffmpeg\` and \`ffprobe\` ${FFMPEG_VERSION} from the [FFmpeg/FFmpeg](https://github.com/FFmpeg/FFmpeg) tag \`n${FFMPEG_VERSION}\` (commit \`${FFMPEG_COMMIT}\`), with [dav1d](https://github.com/videolan/dav1d) ${DAV1D_VERSION} (commit \`${DAV1D_COMMIT}\`) linked in for AV1, built by the recipe of this repository at this tag (revision ${REVISION})."
+            echo
+            echo "The programs hold only what the file parser of a Gabion application reads — \`components.txt\` lists every component — and nothing that reaches the network or a device. They say \`${FFMPEG_VERSION}-gabion-r${REVISION}\` for their version."
+            echo
+            echo "Before this release was published every program read a recording of each of these and refused a playlist and a network address — Linux x64 and ARM64 on the runner and in clean Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Rocky Linux 9, Fedora, Amazon Linux 2023 and Alpine containers (Arch Linux on x64 as well), macOS 15 and 26 on Apple Silicon and Intel:"
+            echo
+            echo "- sound: MP3, AAC (M4A and raw), Vorbis, Opus, FLAC, PCM (WAV, AIFF), μ-law WAV at 8 kHz, WMA;"
+            echo "- pictures with sound: H.264 (MP4, MPEG-TS), HEVC, VP9, VP8, AV1, MPEG-4 (AVI), MPEG-2, WMV, Motion JPEG, ProRes, Theora."
+            echo
+            echo "## Platforms"
+            echo "- \`ffmpeg_${FFMPEG_VERSION}_linux_x64.tar.gz\` — Linux x64 (static)"
+            echo "- \`ffmpeg_${FFMPEG_VERSION}_linux_arm64.tar.gz\` — Linux ARM64 (static)"
+            echo "- \`ffmpeg_${FFMPEG_VERSION}_darwin_x64.tar.gz\` — macOS ${MACOS_FLOOR}+, Intel"
+            echo "- \`ffmpeg_${FFMPEG_VERSION}_darwin_arm64.tar.gz\` — macOS ${MACOS_FLOOR}+, Apple Silicon"
+            echo
+            echo "Each archive holds \`ffmpeg\`, \`ffprobe\`, the licence texts \`LICENSE\` (FFmpeg) and \`LICENSE.dav1d\`, \`SOURCE\` and \`components.txt\`, and has a \`.sha256\` file next to it. The same programs are on Maven Central as \`dev.gabion:ffmpeg-<linux|darwin>-<x64|arm64>:${VERSION}\`. The archives and the jars carry a build provenance attestation: \`gh attestation verify <file> --repo ${{ github.repository }}\`."
+            echo
+            echo "## Source and licence"
+            echo "FFmpeg, configured as it is here, is under the GNU Lesser General Public License, version 2.1 or later; dav1d is under the BSD 2-Clause License. Both texts are inside every archive. The programs are built from the unchanged sources named above by \`build/build.sh\` of this repository at this tag."
+          } > notes.md
+          cat notes.md
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: FFmpeg ${{ env.FFMPEG }} (recipe revision ${{ github.event.inputs.revision }})
+          body_path: notes.md
+          files: |
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/components.txt
+
+      # Validated, and released on GitHub: the components go out now.
+      - name: Publish the components on Central
+        env:
+          ID: ${{ steps.central.outputs.id }}
+        run: |
+          set -euo pipefail
+          # From here on the deployment is never dropped: publishing may have
+          # begun even when the answer to this request is lost.
+          echo "PUBLISH_ASKED=1" >> "${GITHUB_ENV}"
+          curl --fail-with-body --silent --show-error --request POST \
+            --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/deployment/${ID}"
+          while true; do
+            STATUS="$(curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/status?id=${ID}")"
+            STATE="$(jq -r .deploymentState <<<"${STATUS}")"
+            echo "Central: ${STATE}"
+            case "${STATE}" in
+              PUBLISHED) exit 0 ;;
+              FAILED) jq . <<<"${STATUS}" >&2; exit 1 ;;
+              VALIDATED|PUBLISHING) sleep 10 ;;
+              *) echo "ERROR: unexpected state ${STATE}" >&2; jq . <<<"${STATUS}" >&2; exit 1 ;;
+            esac
+          done
+
+      # Anything failed before the components were published: the
+      # deployment is dropped, so that nothing of this run stays waiting on
+      # Central. Once publishing was asked for, nothing is dropped — the
+      # deployment named in the log is published from the Portal.
+      - name: Drop the unpublished deployment
+        if: failure() && steps.central.outputs.id != '' && env.PUBLISH_ASKED != '1'
+        env:
+          ID: ${{ steps.central.outputs.id }}
+        run: |
+          set -euo pipefail
+          STATE="$(curl --fail-with-body --silent --show-error --request POST \
+            --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/status?id=${ID}" | jq -r .deploymentState)"
+          echo "Central deployment ${ID}: ${STATE}"
+          case "${STATE}" in
+            VALIDATED|FAILED)
+              curl --fail-with-body --silent --show-error --request DELETE \
+                --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/deployment/${ID}"
+              echo "dropped" ;;
+            *) echo "left as it is: ${STATE}" ;;
+          esac

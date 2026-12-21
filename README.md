@@ -19,9 +19,9 @@ from nothing (`--disable-everything`) and adds what
 
 - **in** — files on the disk, and nothing else, as the way in; the
   containers and codecs people record in (MP4/MOV, Matroska/WebM, MP3, WAV,
-  Ogg, FLAC, AAC, ASF, AVI, AMR, MPEG streams, AIFF; H.264, HEVC, VP8, VP9,
-  AV1, MPEG-4, MPEG-1/2, Motion JPEG, WMV, Theora, ProRes and the sound
-  that goes with them);
+  Ogg, FLAC, AAC, ASF, AVI, AMR, MPEG streams and the bare streams they
+  carry, AIFF; H.264, HEVC, VP8, VP9, AV1, MPEG-4, MPEG-1/2, Motion JPEG,
+  WMV, Theora, ProRes and the sound that goes with them);
 - **out** — 16-bit PCM and JPEG frames;
 - **not there** — the network, devices, playlists, every other format,
   every other encoder, and any library the build machine happens to have

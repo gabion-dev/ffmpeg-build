@@ -15,10 +15,19 @@
 # no devices: a playlist cannot make the program fetch anything.
 PROTOCOLS="file"
 
+# An MPEG program stream does not say what its pictures are encoded with,
+# and a transport stream does not always: FFmpeg finds out by trying the
+# readers of the bare streams on what is inside (fmt_id_type in
+# libavformat/demux.c). Without them it takes the pictures for whatever
+# reader is left. These are the ones of that list whose streams the
+# programs decode; aac and mp3, also of that list, are containers below.
+STREAM_DEMUXERS="mpegvideo h264 hevc m4v ac3 eac3 loas"
+
 # Containers: MP4/MOV/M4A/3GP, Matroska/WebM, MP3, WAV, Ogg (Vorbis, Opus,
 # Theora), FLAC, raw AAC, ASF (WMA/WMV), AVI, AMR, MPEG program and
 # transport streams, AIFF.
-DEMUXERS="mov matroska mp3 wav ogg flac aac asf avi amr mpegps mpegts aiff"
+DEMUXERS="mov matroska mp3 wav ogg flac aac asf avi amr mpegps mpegts aiff
+  ${STREAM_DEMUXERS}"
 
 # Sound.
 AUDIO_DECODERS="mp3float mp2float aac aac_latm opus vorbis flac alac

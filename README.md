@@ -86,9 +86,11 @@ the workflow and on a developer machine alike:
 1. `prepare-source.sh` clones both tags and refuses a tag that names
    another commit than the pinned one;
 2. `build.sh` builds dav1d and then FFmpeg on a machine of the target's own
-   system and architecture — Linux inside the pinned Alpine image — stops
-   if a named component is not in the configuration or the configuration
-   is not under the LGPL 2.1 or later, and packs the archive;
+   system and architecture — Linux inside the pinned Alpine image, macOS
+   with the meson and nasm `macos-tools.sh` fetches, pinned in
+   `build/versions.sh` by version and checksum — stops if a named component
+   is not in the configuration or the configuration is not under the LGPL
+   2.1 or later, and packs the archive;
 3. `check-binary.sh` holds each program to what it may ask of the machine
    it runs on: on Linux no interpreter and no library, on macOS nothing
    outside macOS and no newer macOS than the floor; and to reading from

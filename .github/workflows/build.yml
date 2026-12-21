@@ -138,8 +138,11 @@ jobs:
     # ask nothing of the server — no library, no version of glibc — and run
     # on distributions with glibc and with musl alike. Both architectures
     # build on native runners; the source is fetched on the runner, and the
-    # build itself needs no network beyond Alpine's packages.
+    # build itself needs no network beyond Alpine's packages. One
+    # architecture failing does not stop the other: a run shows everything
+    # that is wrong.
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: x64
@@ -178,12 +181,15 @@ jobs:
     needs: [revision]
     # macOS has no static system library and needs none: the programs link
     # what every macOS has and nothing else, and run from the macOS of
-    # build/versions.sh on. Each architecture builds on its own machine.
+    # build/versions.sh on. Each architecture builds on its own machine,
+    # with the build tools build/macos-tools.sh fetches and no package
+    # manager.
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: arm64
-            runner: macos-14
+            runner: macos-15
           - arch: x64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
@@ -194,7 +200,10 @@ jobs:
           persist-credentials: false
 
       - name: Build tools
-        run: brew install meson ninja nasm pkgconf
+        run: |
+          set -euo pipefail
+          bash build/macos-tools.sh tools
+          echo "${PWD}/tools/bin" >> "${GITHUB_PATH}"
 
       - name: Fetch the pinned sources
         run: bash build/prepare-source.sh source

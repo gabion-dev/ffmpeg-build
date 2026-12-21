@@ -10,14 +10,21 @@
 #
 # The programs carry only the components of build/components.sh: the
 # configuration starts from nothing, takes no library the machine happens
-# to have (--disable-autodetect), no network and no devices. dav1d is
-# built first, as a static library, and is the one library linked in.
+# to have (--disable-autodetect), no network and no devices. That switch
+# still takes the character set conversion of the C library where
+# configure finds one, as it does inside Alpine; --disable-iconv keeps it
+# out, on every platform alike. dav1d is built first, as a static
+# library, and is the one library linked in.
 #
 # On Linux the script runs inside Alpine (the workflow starts it there):
 # musl links statically, so the programs need nothing from the server. On
 # macOS they link nothing but macOS itself and run from the macOS of
 # build/versions.sh on. build/check-binary.sh holds the build to both
 # before anything is packed.
+#
+# The machine brings a C compiler, make, pkg-config, meson with ninja
+# and, for x64, nasm; on macOS build/macos-tools.sh fetches the two of
+# them the machine does not carry.
 #
 # Written for the bash of macOS as well: no arrays read from commands, no
 # case conversion in expansions.
@@ -81,6 +88,7 @@ PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig" "${SOURCE}/ffmpeg/configure" \
   --pkg-config-flags=--static \
   --disable-everything \
   --disable-autodetect \
+  --disable-iconv \
   --disable-network \
   --disable-avdevice \
   --disable-doc \
@@ -114,10 +122,11 @@ grep -E '^#define CONFIG_[A-Z0-9_]+_(PROTOCOL|DEMUXER|MUXER|DECODER|ENCODER|PARS
   | tr '[:upper:]' '[:lower:]' \
   | sort > "${STAGE}/components.txt"
 
-# FFmpeg names its version by what git says of the source; the version of
-# the tag is said to it instead, so that every build of one release says
-# the same.
-revision="${FFMPEG_VERSION}" make -j"${JOBS}"
+# FFmpeg names its version by what git says of the source, or by REVISION
+# when make has one — and make takes one from the environment as well. The
+# version of the tag is given on the command line, which is stronger than
+# both, so that every build of one release says the same.
+make -j"${JOBS}" REVISION="${FFMPEG_VERSION}"
 
 cp ffmpeg ffprobe "${STAGE}/"
 chmod 755 "${STAGE}/ffmpeg" "${STAGE}/ffprobe"

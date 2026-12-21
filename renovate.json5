@@ -7,13 +7,15 @@
 // Actions pinned by digest. Only what is particular to this repository is
 // written here.
 //
-// FFmpeg, dav1d and the Alpine image carry a `# renovate:` line in
-// build/versions.sh. A pull request raises the version only: the commit
-// (the digest, for the image) pinned beside it is read by hand and
-// changed with it, and build/prepare-source.sh refuses the pair until it
-// agrees. A merged update changes no release by itself: the next run of
-// the build workflow builds with it — a new FFmpeg as revision 1 of its
-// release, anything else as a raised revision.
+// FFmpeg, dav1d, the Alpine image and the two build tools of macOS carry
+// a `# renovate:` line in build/versions.sh. A pull request raises the
+// version only: the commit (the digest, for the image; the checksum, for
+// a tool) pinned beside it is read by hand and changed with it, and the
+// script that fetches — build/prepare-source.sh, build/macos-tools.sh —
+// refuses the pair until it agrees. A merged update changes no release
+// by itself: the next run of the build workflow builds with it — a new
+// FFmpeg as revision 1 of its release, anything else as a raised
+// revision.
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: ["local>gabion-dev/renovate-config"],

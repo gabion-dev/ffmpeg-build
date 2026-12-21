@@ -69,6 +69,13 @@ for PLATFORM in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
   ARCHIVE="${ARCHIVES}/ffmpeg_${FFMPEG_VERSION}_${PLATFORM/-/_}.tar.gz"
   [ -f "${ARCHIVE}" ] || { echo "ERROR: ${ARCHIVE} is not there" >&2; exit 1; }
 
+  # What the programs ask of the machine, as build/check-binary.sh held
+  # them to it.
+  case "${PLATFORM}" in
+    linux-*) LINKED="statically linked" ;;
+    darwin-*) LINKED="linked against nothing but macOS itself, for macOS ${MACOS_FLOOR} and later" ;;
+  esac
+
   ARTIFACT="ffmpeg-${PLATFORM}"
   COMPONENT="${OUT}/layout/dev/gabion/${ARTIFACT}/${VERSION}"
   BASE="${COMPONENT}/${ARTIFACT}-${VERSION}"
@@ -81,7 +88,8 @@ for PLATFORM in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
     "${ARTIFACT}" "${VERSION}" > "${CONTENT}/META-INF/MANIFEST.MF"
   cp "${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}/LICENSE" "${CONTENT}/META-INF/LICENSE"
   cp "${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}/LICENSE.dav1d" "${CONTENT}/META-INF/LICENSE.dav1d"
-  (cd "${CONTENT}" && zip -q -X -r "${BASE}.jar" META-INF dev)
+  # The manifest first, as a jar has it; then everything else.
+  (cd "${CONTENT}" && zip -q -X "${BASE}.jar" META-INF/MANIFEST.MF && zip -q -X -r "${BASE}.jar" META-INF dev)
 
   cp "${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}/SOURCE" "${WORK}/sources/SOURCE"
   (cd "${WORK}/sources" && zip -q -X -r "${BASE}-sources.jar" .)
@@ -97,7 +105,7 @@ for PLATFORM in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
   <version>${VERSION}</version>
   <packaging>jar</packaging>
   <name>FFmpeg decoder programs for Gabion (${PLATFORM})</name>
-  <description>ffmpeg and ffprobe ${FFMPEG_VERSION} for ${PLATFORM}, built with only what the file parser of a Gabion application reads: no network, no devices, statically linked. The programs lie under dev/gabion/ffmpeg/${PLATFORM}/ with their licence texts.</description>
+  <description>ffmpeg and ffprobe ${FFMPEG_VERSION} for ${PLATFORM}, built with only what the file parser of a Gabion application reads: no network, no devices, ${LINKED}. The programs lie under dev/gabion/ffmpeg/${PLATFORM}/ with their licence texts.</description>
   <url>${REPOSITORY}</url>
   <licenses>
     <license>

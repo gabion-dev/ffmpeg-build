@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# build/central-bundle.sh <directory with the archives> <revision> <output directory>
+# build/maven-layout.sh <directory with the archives> <revision> <output directory>
 #
-# Lays out what Maven Central takes: one component for each platform,
+# Lays the programs out for the repository of dev.gabion libraries,
+# https://maven.gabion.dev/: one component for each platform,
 # dev.gabion:ffmpeg-<linux|darwin>-<x64|arm64>:<FFmpeg version>-r<revision>,
 # whose jar holds what the platform's archive holds — the two programs,
 # the licence texts, the note of the sources, the list of components —
@@ -9,21 +10,17 @@
 # the platforms it runs on as ordinary dependencies and finds its
 # platform's programs on its class path; nothing is fetched when it runs.
 #
-# Central takes a component only whole: the jar, a POM, a jar of sources
-# and one of documentation, a signature and checksums for each. There is
-# no Java here, so the sources are this recipe — what turns FFmpeg's
-# source into these programs — and the documentation says where to look.
-#
-# Leaves <output directory>/layout (the components, as Central reads
-# them) and <output directory>/central-bundle.zip (the same, packed for
-# upload). Signing needs SIGNING_KEY, the armored private key, and
-# SIGNING_PASSWORD, its passphrase, in the environment; Central refuses
-# an unsigned file, so nothing is laid out without them. Runs on Linux.
+# Leaves the Maven layout in <output directory>: a jar and a POM for each
+# component. The publishing action of the repository adds the checksums
+# and uploads it. A published file is never replaced there, so the jar is
+# the same bytes whenever it is laid out from the same archives — the same
+# order of entries, the same times, the same modes — and a release that
+# stopped while it was being published is finished by running its job
+# again. Runs on Linux.
 
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-RECIPE="$(cd "${HERE}/.." && pwd)"
 . "${HERE}/versions.sh"
 
 ARCHIVES="$(cd "$1" && pwd)"
@@ -33,37 +30,14 @@ OUT="$(cd "$3" && pwd)"
 
 VERSION="${FFMPEG_VERSION}-r${RECIPE_REVISION}"
 REPOSITORY="https://github.com/gabion-dev/ffmpeg-build"
-
-if [ -z "${SIGNING_KEY:-}" ] || [ -z "${SIGNING_PASSWORD:-}" ]; then
-  echo "ERROR: SIGNING_KEY and SIGNING_PASSWORD are not set: Central refuses unsigned files" >&2
-  exit 1
-fi
+# The time of every entry of a jar, as Gradle gives it to a reproducible
+# archive.
+ENTRY_TIME="1980-02-01 00:00:00"
 
 WORK="$(mktemp -d)"
-export GNUPGHOME="${WORK}/gnupg"
-mkdir -m 700 "${GNUPGHOME}"
-gpg --batch --quiet --import <<<"${SIGNING_KEY}"
+trap 'rm -rf "${WORK}"' EXIT
 
-sign() {
-  gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 \
-    --armor --detach-sign --output "$1.asc" "$1" 3<<<"${SIGNING_PASSWORD}"
-}
-
-rm -rf "${OUT}/layout" "${OUT}/central-bundle.zip"
-
-# The recipe, as the sources of every component.
-mkdir -p "${WORK}/sources"
-cp -R "${RECIPE}/build" "${RECIPE}/README.md" "${RECIPE}/LICENSE" "${WORK}/sources/"
-mkdir -p "${WORK}/sources/.github/workflows"
-cp "${RECIPE}/.github/workflows/build.yml" "${WORK}/sources/.github/workflows/"
-
-mkdir -p "${WORK}/documentation"
-cat > "${WORK}/documentation/README.txt" <<EOF
-This component holds programs, not a Java library: ffmpeg and ffprobe
-${FFMPEG_VERSION}, built by revision ${RECIPE_REVISION} of the recipe at
-${REPOSITORY}. What they read and how they were built is said in the
-README of that repository, at the tag n${FFMPEG_VERSION}-r${RECIPE_REVISION}.
-EOF
+rm -rf "${OUT}/dev"
 
 for PLATFORM in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
   ARCHIVE="${ARCHIVES}/ffmpeg_${FFMPEG_VERSION}_${PLATFORM/-/_}.tar.gz"
@@ -77,23 +51,29 @@ for PLATFORM in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
   esac
 
   ARTIFACT="ffmpeg-${PLATFORM}"
-  COMPONENT="${OUT}/layout/dev/gabion/${ARTIFACT}/${VERSION}"
+  COMPONENT="${OUT}/dev/gabion/${ARTIFACT}/${VERSION}"
   BASE="${COMPONENT}/${ARTIFACT}-${VERSION}"
   mkdir -p "${COMPONENT}"
 
   CONTENT="${WORK}/jar-${PLATFORM}"
-  mkdir -p "${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}" "${CONTENT}/META-INF"
-  tar -xzf "${ARCHIVE}" -C "${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}"
+  PROGRAMS="${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}"
+  mkdir -p "${PROGRAMS}" "${CONTENT}/META-INF"
+  tar -xzf "${ARCHIVE}" -C "${PROGRAMS}"
   printf 'Manifest-Version: 1.0\r\nImplementation-Title: %s\r\nImplementation-Version: %s\r\n\r\n' \
     "${ARTIFACT}" "${VERSION}" > "${CONTENT}/META-INF/MANIFEST.MF"
-  cp "${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}/LICENSE" "${CONTENT}/META-INF/LICENSE"
-  cp "${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}/LICENSE.dav1d" "${CONTENT}/META-INF/LICENSE.dav1d"
-  # The manifest first, as a jar has it; then everything else.
-  (cd "${CONTENT}" && zip -q -X "${BASE}.jar" META-INF/MANIFEST.MF && zip -q -X -r "${BASE}.jar" META-INF dev)
-
-  cp "${CONTENT}/dev/gabion/ffmpeg/${PLATFORM}/SOURCE" "${WORK}/sources/SOURCE"
-  (cd "${WORK}/sources" && zip -q -X -r "${BASE}-sources.jar" .)
-  (cd "${WORK}/documentation" && zip -q -X -r "${BASE}-javadoc.jar" .)
+  cp "${PROGRAMS}/LICENSE" "${CONTENT}/META-INF/LICENSE"
+  cp "${PROGRAMS}/LICENSE.dav1d" "${CONTENT}/META-INF/LICENSE.dav1d"
+  find "${CONTENT}" -type f -exec chmod 644 {} +
+  chmod 755 "${PROGRAMS}/ffmpeg" "${PROGRAMS}/ffprobe"
+  find "${CONTENT}" -exec touch -h -d "${ENTRY_TIME} UTC" {} +
+  # The manifest first, as a jar has it; then every file in a fixed order,
+  # without directory entries.
+  (
+    cd "${CONTENT}"
+    export TZ=UTC
+    zip -q -X -D "${BASE}.jar" META-INF/MANIFEST.MF
+    find META-INF dev -type f ! -path META-INF/MANIFEST.MF | LC_ALL=C sort | zip -q -X -D "${BASE}.jar" -@
+  )
 
   cat > "${BASE}.pom" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -130,18 +110,9 @@ for PLATFORM in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
     <connection>scm:git:${REPOSITORY}.git</connection>
     <developerConnection>scm:git:${REPOSITORY}.git</developerConnection>
     <url>${REPOSITORY}</url>
+    <tag>n${FFMPEG_VERSION}-r${RECIPE_REVISION}</tag>
   </scm>
 </project>
 EOF
-
-  for FILE in "${BASE}.jar" "${BASE}-sources.jar" "${BASE}-javadoc.jar" "${BASE}.pom"; do
-    sign "${FILE}"
-    md5sum "${FILE}" | cut -d ' ' -f 1 > "${FILE}.md5"
-    sha1sum "${FILE}" | cut -d ' ' -f 1 > "${FILE}.sha1"
-  done
   echo "laid out ${ARTIFACT} ${VERSION}"
 done
-
-(cd "${OUT}/layout" && zip -q -X -r "${OUT}/central-bundle.zip" dev)
-rm -rf "${WORK}"
-ls -l "${OUT}/central-bundle.zip"

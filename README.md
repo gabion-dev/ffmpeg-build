@@ -59,7 +59,8 @@ An archive holds `ffmpeg`, `ffprobe`, the licence texts `LICENSE` (FFmpeg)
 and `LICENSE.dav1d`, `SOURCE` — the tags and commits the programs were
 built from — and `components.txt`.
 
-The same programs are on Maven Central, one component a platform, under
+The same programs are in the repository of `dev.gabion` libraries,
+https://maven.gabion.dev/, one component a platform, under
 `dev/gabion/ffmpeg/<platform>/` inside the jar:
 
 ```
@@ -104,13 +105,18 @@ the workflow and on a developer machine alike:
    network address. Linux x64 and ARM64 run on the runner and in clean
    Ubuntu, Debian, Rocky Linux, Fedora, Amazon Linux and Alpine
    containers; macOS on 15 and 26, Apple Silicon and Intel;
-6. `central-bundle.sh` lays the programs out as the Maven components,
-   signed.
+6. `maven-layout.sh` lays the programs out as the Maven components, the
+   jars byte for byte the same whenever they are laid out from the same
+   archives.
 
-Only then, and only when the run was started with `publish: yes`, is the
-release published: the components are validated by Maven Central, the
-GitHub release is created, and Central is told to publish. A run with
-`publish: no` builds and checks, and leaves nothing behind.
+Only then, and only when the run was started with `publish: yes` from
+`main`, is the release published: the components go to
+https://maven.gabion.dev/ with the repository's publishing action, signed in
+to AWS with GitHub's OIDC token, and the GitHub release is created after
+them. A published file is never replaced there, so a release that stopped
+anywhere is finished with "Re-run failed jobs": what is published already is
+passed over. A run with `publish: no` builds and checks, and leaves nothing
+behind.
 
 ## Source and licence
 

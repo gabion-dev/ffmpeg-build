@@ -9,7 +9,7 @@ on:
         required: true
         default: '1'
       publish:
-        description: 'yes: publish the release on GitHub and Maven Central once every check passed. no: build and check only'
+        description: 'yes: publish the release to maven.gabion.dev and on GitHub once every check passed. no: build and check only'
         required: true
         type: choice
         options:
@@ -41,9 +41,9 @@ permissions:
 
 jobs:
   # A published release is pinned elsewhere — by the checksums of its
-  # archives, by its version on Maven Central, which never takes a version
-  # back: a revision that is out is never built again. A changed recipe is
-  # a new revision.
+  # archives, by its version in the repository of dev.gabion libraries,
+  # where a published file is never replaced: a revision that is out is
+  # never built again. A changed recipe is a new revision.
   revision:
     runs-on: ubuntu-24.04
     outputs:
@@ -94,18 +94,20 @@ jobs:
               echo "ERROR: could not tell whether ${RELEASE_TAG} is released (HTTP ${STATUS})" >&2
               exit 1 ;;
           esac
-          POM="https://repo1.maven.org/maven2/dev/gabion/ffmpeg-linux-x64/${VERSION}/ffmpeg-linux-x64-${VERSION}.pom"
-          STATUS="$(curl --silent --output /dev/null --write-out '%{http_code}' "${POM}")"
-          case "${STATUS}" in
-            404) echo "${VERSION} is not on Maven Central yet" ;;
-            200)
-              echo "ERROR: ${VERSION} is on Maven Central already, and Central never takes a" \
-                "version back. Raise the revision." >&2
-              exit 1 ;;
-            *)
-              echo "ERROR: could not tell whether ${VERSION} is on Maven Central (HTTP ${STATUS})" >&2
-              exit 1 ;;
-          esac
+          for PLATFORM in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+            POM="https://maven.gabion.dev/dev/gabion/ffmpeg-${PLATFORM}/${VERSION}/ffmpeg-${PLATFORM}-${VERSION}.pom"
+            STATUS="$(curl --silent --output /dev/null --write-out '%{http_code}' "${POM}")"
+            case "${STATUS}" in
+              404) echo "ffmpeg-${PLATFORM} ${VERSION} is not in maven.gabion.dev yet" ;;
+              200)
+                echo "ERROR: ffmpeg-${PLATFORM} ${VERSION} is in maven.gabion.dev already, where a" \
+                  "published file is never replaced. Raise the revision." >&2
+                exit 1 ;;
+              *)
+                echo "ERROR: could not tell whether ffmpeg-${PLATFORM} ${VERSION} is in maven.gabion.dev (HTTP ${STATUS})" >&2
+                exit 1 ;;
+            esac
+          done
 
   # The recordings every launch check reads, made once by the FFmpeg of
   # the distribution: the programs under test hold no encoder for them.
@@ -320,16 +322,18 @@ jobs:
           tar -xzf "dist/${ARCHIVE}" -C programs
           sh build/launch-check.sh programs "${PROGRAM_VERSION}" samples
 
-  # Published only when asked for, and only after every check: the archives
-  # on GitHub, the same programs as one component a platform on Maven
-  # Central. Central never takes a version back, so the components are
-  # uploaded and validated there first, the GitHub release is made next,
-  # and Central is told to publish last; anything failing before that
-  # drops the deployment.
+  # Published only when asked for, and only after every check: the same
+  # programs as one component a platform in the repository of dev.gabion
+  # libraries, https://maven.gabion.dev/, and the archives on GitHub. The
+  # repository goes first: a published file is never replaced there, and
+  # the jars are laid out byte for byte the same from the same archives, so
+  # a release that stopped anywhere is finished with "Re-run failed jobs" —
+  # what is published already is passed over. A new run builds new
+  # archives, and is refused once a revision is in the repository.
   #
-  # Secrets: SIGNING_KEY (the armored private key the components are signed
-  # with) and SIGNING_PASSWORD (its passphrase); CENTRAL_TOKEN_USERNAME and
-  # CENTRAL_TOKEN_PASSWORD (a user token of the Central Portal).
+  # The job signs in to AWS with GitHub's OIDC token as the publishing role
+  # of this repository, which the repository's stack grants only to the
+  # main branch and only for dev/gabion/ffmpeg-*: no key is stored here.
   release:
     if: github.event.inputs.publish == 'yes'
     needs: [revision, verify-linux, verify-macos]
@@ -341,12 +345,19 @@ jobs:
       attestations: write
       artifact-metadata: write
     env:
-      CENTRAL: https://central.sonatype.com/api/v1/publisher
       FFMPEG: ${{ needs.revision.outputs.ffmpeg }}
       VERSION: ${{ needs.revision.outputs.version }}
       RELEASE_TAG: ${{ needs.revision.outputs.release_tag }}
       REVISION: ${{ github.event.inputs.revision }}
     steps:
+      # The publishing role is taken only from main: said here, before
+      # anything is laid out, rather than by AWS later.
+      - name: Run from main
+        run: |
+          set -euo pipefail
+          [ "${GITHUB_REF}" = refs/heads/main ] \
+            || { echo "ERROR: a release is published from main only, not ${GITHUB_REF}" >&2; exit 1; }
+
       - name: Check out the recipe
         uses: actions/checkout@v7
         with:
@@ -381,11 +392,8 @@ jobs:
               || { echo "ERROR: ${LISTED} differs from the Linux x64 list" >&2; exit 1; }
           done
 
-      - name: Lay out the components for Central
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: bash build/central-bundle.sh dist "${REVISION}" central
+      - name: Lay out the components
+        run: bash build/maven-layout.sh dist "${REVISION}" maven
 
       # A signed statement, kept by GitHub, that these archives and jars
       # come from this workflow at this commit of the recipe; `gh
@@ -395,47 +403,14 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
-            central/layout/dev/gabion/*/*/*.jar
+            maven/dev/gabion/*/*/*.jar
 
-      # Uploaded for validation first. The deployment's identifier goes to
-      # the later steps.
-      - name: Upload the components to Central for validation
-        id: central
-        env:
-          TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
-          TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
-        run: |
-          set -euo pipefail
-          TOKEN="$(printf '%s:%s' "${TOKEN_USERNAME}" "${TOKEN_PASSWORD}" | base64 -w0)"
-          echo "::add-mask::${TOKEN}"
-          echo "TOKEN=${TOKEN}" >> "${GITHUB_ENV}"
-          ID="$(curl --fail-with-body --silent --show-error \
-            --header "Authorization: Bearer ${TOKEN}" \
-            --form "bundle=@central/central-bundle.zip;type=application/octet-stream" \
-            "${CENTRAL}/upload?publishingType=USER_MANAGED&name=ffmpeg-${VERSION}")"
-          echo "Central deployment ${ID}"
-          echo "id=${ID}" >> "${GITHUB_OUTPUT}"
-
-      # Central says how far it has come only when asked; ten seconds
-      # between questions. Validated is the state to go on from; failed
-      # carries its reasons, and they are printed.
-      - name: Wait until Central has validated the components
-        env:
-          ID: ${{ steps.central.outputs.id }}
-        run: |
-          set -euo pipefail
-          while true; do
-            STATUS="$(curl --fail-with-body --silent --show-error --request POST \
-              --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/status?id=${ID}")"
-            STATE="$(jq -r .deploymentState <<<"${STATUS}")"
-            echo "Central: ${STATE}"
-            case "${STATE}" in
-              VALIDATED) exit 0 ;;
-              FAILED) jq . <<<"${STATUS}" >&2; exit 1 ;;
-              PENDING|VALIDATING) sleep 10 ;;
-              *) echo "ERROR: unexpected state ${STATE}" >&2; jq . <<<"${STATUS}" >&2; exit 1 ;;
-            esac
-          done
+      # Every file written once, the version lists last.
+      - name: Publish to maven.gabion.dev
+        uses: gabion-dev/maven-repository/publish@v1
+        with:
+          directory: maven
+          role: maven-repository-publisher-ffmpeg-build
 
       - name: Release notes
         run: |
@@ -457,7 +432,7 @@ jobs:
             echo "- \`ffmpeg_${FFMPEG_VERSION}_darwin_x64.tar.gz\` — macOS ${MACOS_FLOOR}+, Intel"
             echo "- \`ffmpeg_${FFMPEG_VERSION}_darwin_arm64.tar.gz\` — macOS ${MACOS_FLOOR}+, Apple Silicon"
             echo
-            echo "Each archive holds \`ffmpeg\`, \`ffprobe\`, the licence texts \`LICENSE\` (FFmpeg) and \`LICENSE.dav1d\`, \`SOURCE\` and \`components.txt\`, and has a \`.sha256\` file next to it. The same programs are on Maven Central as \`dev.gabion:ffmpeg-<linux|darwin>-<x64|arm64>:${VERSION}\`. The archives and the jars carry a build provenance attestation: \`gh attestation verify <file> --repo ${{ github.repository }}\`."
+            echo "Each archive holds \`ffmpeg\`, \`ffprobe\`, the licence texts \`LICENSE\` (FFmpeg) and \`LICENSE.dav1d\`, \`SOURCE\` and \`components.txt\`, and has a \`.sha256\` file next to it. The same programs are in the repository of dev.gabion libraries, https://maven.gabion.dev/, as \`dev.gabion:ffmpeg-<linux|darwin>-<x64|arm64>:${VERSION}\`. The archives and the jars carry a build provenance attestation: \`gh attestation verify <file> --repo ${{ github.repository }}\`."
             echo
             echo "## Source and licence"
             echo "FFmpeg, configured as it is here, is under the GNU Lesser General Public License, version 2.1 or later; dav1d is under the BSD 2-Clause License. Both texts are inside every archive. The programs are built from the unchanged sources named above by \`build/build.sh\` of this repository at this tag."
@@ -475,48 +450,3 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
             dist/components.txt
-
-      # Validated, and released on GitHub: the components go out now.
-      - name: Publish the components on Central
-        env:
-          ID: ${{ steps.central.outputs.id }}
-        run: |
-          set -euo pipefail
-          # From here on the deployment is never dropped: publishing may have
-          # begun even when the answer to this request is lost.
-          echo "PUBLISH_ASKED=1" >> "${GITHUB_ENV}"
-          curl --fail-with-body --silent --show-error --request POST \
-            --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/deployment/${ID}"
-          while true; do
-            STATUS="$(curl --fail-with-body --silent --show-error --request POST \
-              --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/status?id=${ID}")"
-            STATE="$(jq -r .deploymentState <<<"${STATUS}")"
-            echo "Central: ${STATE}"
-            case "${STATE}" in
-              PUBLISHED) exit 0 ;;
-              FAILED) jq . <<<"${STATUS}" >&2; exit 1 ;;
-              VALIDATED|PUBLISHING) sleep 10 ;;
-              *) echo "ERROR: unexpected state ${STATE}" >&2; jq . <<<"${STATUS}" >&2; exit 1 ;;
-            esac
-          done
-
-      # Anything failed before the components were published: the
-      # deployment is dropped, so that nothing of this run stays waiting on
-      # Central. Once publishing was asked for, nothing is dropped — the
-      # deployment named in the log is published from the Portal.
-      - name: Drop the unpublished deployment
-        if: failure() && steps.central.outputs.id != '' && env.PUBLISH_ASKED != '1'
-        env:
-          ID: ${{ steps.central.outputs.id }}
-        run: |
-          set -euo pipefail
-          STATE="$(curl --fail-with-body --silent --show-error --request POST \
-            --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/status?id=${ID}" | jq -r .deploymentState)"
-          echo "Central deployment ${ID}: ${STATE}"
-          case "${STATE}" in
-            VALIDATED|FAILED)
-              curl --fail-with-body --silent --show-error --request DELETE \
-                --header "Authorization: Bearer ${TOKEN}" "${CENTRAL}/deployment/${ID}"
-              echo "dropped" ;;
-            *) echo "left as it is: ${STATE}" ;;
-          esac

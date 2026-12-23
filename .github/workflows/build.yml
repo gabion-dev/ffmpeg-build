@@ -34,9 +34,10 @@ permissions:
 #
 # A release is published only when every program passed the launch check
 # on a machine of its own system and architecture: it read a recording of
-# every container and codec build/make-samples.sh makes and refused a
-# playlist and a network address. Publishing is asked for explicitly; a
-# run without it builds and checks, and leaves nothing behind.
+# every container and codec and every still picture build/make-samples.sh
+# makes and refused a playlist and a network address. Publishing is asked
+# for explicitly; a run without it builds and checks, and leaves nothing
+# behind.
 # =============================================================================
 
 jobs:
@@ -109,26 +110,30 @@ jobs:
             esac
           done
 
-  # The recordings every launch check reads, made once by the FFmpeg of
-  # the distribution: the programs under test hold no encoder for them.
+  # The recordings and the pictures every launch check reads, made once
+  # by the FFmpeg of the distribution — with libavcodec-extra, where the
+  # distribution keeps the AMR encoders — and by heif-enc of its libheif:
+  # the programs under test hold no encoder for them. The heif-enc of
+  # Ubuntu 26.04 cuts a photograph into tiles; the one of 24.04 does not.
   samples:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: Check out the recipe
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: The distribution's FFmpeg
+      - name: The distribution's FFmpeg and libheif
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          sudo apt-get install --yes --no-install-recommends \
+            ffmpeg libavcodec-extra libheif-examples libheif-plugin-x265
 
-      - name: Make the recordings
+      - name: Make the recordings and the pictures
         run: bash build/make-samples.sh samples
 
-      - name: Upload the recordings
+      - name: Upload the recordings and the pictures
         uses: actions/upload-artifact@v7
         with:
           name: samples
@@ -222,10 +227,11 @@ jobs:
           path: dist/
 
   # The launch check: every archive is unpacked on a machine of its own
-  # architecture, and its programs read the recordings. The Linux programs
-  # run on the runner and inside clean containers of the oldest and newest
-  # distributions a server may run, with glibc and with musl, each with
-  # nothing installed; the macOS ones on the two newest releases.
+  # architecture, and its programs read the recordings and the pictures.
+  # The Linux programs run on the runner and inside clean containers of
+  # the oldest and newest distributions a server may run, with glibc and
+  # with musl, each with nothing installed; the macOS ones on the two
+  # newest releases.
   verify-linux:
     needs: [revision, samples, build-linux]
     strategy:
@@ -251,13 +257,13 @@ jobs:
           name: release-linux-${{ matrix.arch }}
           path: dist
 
-      - name: Download the recordings
+      - name: Download the recordings and the pictures
         uses: actions/download-artifact@v8
         with:
           name: samples
           path: samples
 
-      - name: Read the recordings on the runner and in clean containers
+      - name: Read the recordings and the pictures on the runner and in clean containers
         env:
           FFMPEG: ${{ needs.revision.outputs.ffmpeg }}
           PROGRAM_VERSION: ${{ needs.revision.outputs.program_version }}
@@ -304,13 +310,13 @@ jobs:
           name: release-darwin-${{ matrix.arch }}
           path: dist
 
-      - name: Download the recordings
+      - name: Download the recordings and the pictures
         uses: actions/download-artifact@v8
         with:
           name: samples
           path: samples
 
-      - name: Read the recordings
+      - name: Read the recordings and the pictures
         env:
           FFMPEG: ${{ needs.revision.outputs.ffmpeg }}
           PROGRAM_VERSION: ${{ needs.revision.outputs.program_version }}
@@ -421,10 +427,11 @@ jobs:
             echo
             echo "The programs hold only what the file parser of a Gabion application reads — \`components.txt\` lists every component — and nothing that reaches the network or a device. They say \`${FFMPEG_VERSION}-gabion-r${REVISION}\` for their version."
             echo
-            echo "Before this release was published every program read a recording of each of these and refused a playlist and a network address — Linux x64 and ARM64 on the runner and in clean Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Rocky Linux 9, Fedora, Amazon Linux 2023 and Alpine containers (Arch Linux on x64 as well), macOS 15 and 26 on Apple Silicon and Intel:"
+            echo "Before this release was published every program read a recording or a picture of each of these and refused a playlist and a network address — Linux x64 and ARM64 on the runner and in clean Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Rocky Linux 9, Fedora, Amazon Linux 2023 and Alpine containers (Arch Linux on x64 as well), macOS 15 and 26 on Apple Silicon and Intel:"
             echo
-            echo "- sound: MP3, AAC (M4A and raw), Vorbis, Opus, FLAC, PCM (WAV, AIFF), μ-law WAV at 8 kHz, WMA;"
-            echo "- pictures with sound: H.264 (MP4, MPEG-TS), HEVC, VP9, VP8, AV1, MPEG-4 (AVI), MPEG-2, WMV, Motion JPEG, ProRes, Theora."
+            echo "- sound: MP3, AAC (M4A and raw), Vorbis, Opus, FLAC, PCM (WAV, AIFF), μ-law WAV at 8 kHz, WMA, AMR (narrow-band and wide-band);"
+            echo "- pictures with sound: H.264 (MP4, MPEG-TS), HEVC, VP9, VP8, AV1, MPEG-4 (AVI), H.263 (3GP), MPEG-2, WMV, Motion JPEG, ProRes, Theora;"
+            echo "- still pictures: HEIC, whole and cut into tiles; JPEG 2000 encoded without loss, as a JP2 file and as a bare codestream with transparency, which came out sample for sample as they went in."
             echo
             echo "## Platforms"
             echo "- \`ffmpeg_${FFMPEG_VERSION}_linux_x64.tar.gz\` — Linux x64 (static)"

@@ -4,8 +4,10 @@
 with only what the file parser of a [Gabion](https://github.com/gabion-dev)
 application reads: recordings and video that somebody uploaded, turned into
 sound for a speech recogniser and into frames for a model that sees
-pictures. A Gabion application takes the programs as ordinary Maven
-dependencies; the programs do not need Gabion.
+pictures; and the still pictures the parser has no reader of its own for —
+photographs in HEIC and the JPEG 2000 pages of scanned documents. A Gabion
+application takes the programs as ordinary Maven dependencies; the programs
+do not need Gabion.
 
 This project is not affiliated with, endorsed by, or sponsored by the FFmpeg
 project or the dav1d authors.
@@ -21,8 +23,10 @@ from nothing (`--disable-everything`) and adds what
   containers and codecs people record in (MP4/MOV, Matroska/WebM, MP3, WAV,
   Ogg, FLAC, AAC, ASF, AVI, AMR, MPEG streams and the bare streams they
   carry, AIFF; H.264, HEVC, VP8, VP9, AV1, MPEG-4, MPEG-1/2, Motion JPEG,
-  WMV, Theora, ProRes and the sound that goes with them);
-- **out** — 16-bit PCM and JPEG frames;
+  WMV, Theora, ProRes and the sound that goes with them); still pictures in
+  HEIC, put together from their tiles, and in JPEG 2000;
+- **out** — 16-bit PCM, JPEG pictures, and PAM: a picture as it was
+  decoded, every sample and the transparency with them;
 - **not there** — the network, devices, playlists, every other format,
   every other encoder, and any library the build machine happens to have
   (`--disable-autodetect`).
@@ -97,14 +101,19 @@ the workflow and on a developer machine alike:
    outside macOS and no newer macOS than the floor; and to reading from
    files only;
 4. `make-samples.sh` makes a recording of every container and codec that
-   something free encodes, with the FFmpeg of the distribution;
+   something free encodes, with the FFmpeg of the distribution, and the
+   still pictures: a photograph in HEIC, whole and cut into tiles by
+   `heif-enc` of libheif, and JPEG 2000 encoded without loss;
 5. `launch-check.sh` starts the programs on a machine of their own system
    and architecture: they must say the release's version, name the sound
    and the picture of every recording, write the sound out as PCM and the
-   frames where the scene changes as JPEG, and refuse a playlist and a
-   network address. Linux x64 and ARM64 run on the runner and in clean
-   Ubuntu, Debian, Rocky Linux, Fedora, Amazon Linux and Alpine
-   containers; macOS on 15 and 26, Apple Silicon and Intel;
+   frames where the scene changes as JPEG, write every still picture out
+   as JPEG and as PAM in the size it has — a picture encoded without loss
+   sample for sample as it went in — say nothing of any of them that is
+   an error, and refuse a playlist and a network address. Linux x64 and
+   ARM64 run on the runner and in clean Ubuntu, Debian, Rocky Linux,
+   Fedora, Amazon Linux and Alpine containers; macOS on 15 and 26, Apple
+   Silicon and Intel;
 6. `maven-layout.sh` lays the programs out as the Maven components, the
    jars byte for byte the same whenever they are laid out from the same
    archives.

@@ -226,6 +226,40 @@ jobs:
           name: release-darwin-${{ matrix.arch }}
           path: dist/
 
+  # What of FFmpeg is built in is the same on every platform, down to the
+  # byte of the list. Held on every run, published or not: a list that
+  # differs is the recipe at fault, and the run without publishing is where
+  # that is found.
+  components:
+    needs: [revision, build-linux, build-macos]
+    runs-on: ubuntu-24.04
+    env:
+      FFMPEG: ${{ needs.revision.outputs.ffmpeg }}
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: One list on every platform
+        run: |
+          set -euo pipefail
+          [ "$(ls dist/*.tar.gz | wc -l)" = "4" ] || { echo "ERROR: a release is four archives" >&2; exit 1; }
+          for ARCHIVE in dist/*.tar.gz; do
+            mkdir -p "listed/$(basename "${ARCHIVE}" .tar.gz)"
+            tar -xzf "${ARCHIVE}" -C "listed/$(basename "${ARCHIVE}" .tar.gz)" components.txt
+          done
+          REFERENCE="listed/ffmpeg_${FFMPEG}_linux_x64/components.txt"
+          LC_ALL=C sort --check "${REFERENCE}" \
+            || { echo "ERROR: ${REFERENCE} is not in the order of the bytes" >&2; exit 1; }
+          for LISTED in listed/*/components.txt; do
+            cmp "${REFERENCE}" "${LISTED}" \
+              || { echo "ERROR: ${LISTED} differs from the Linux x64 list" >&2; exit 1; }
+          done
+          echo "one list of $(wc -l < "${REFERENCE}") components on four platforms"
+
   # The launch check: every archive is unpacked on a machine of its own
   # architecture, and its programs read the recordings and the pictures.
   # The Linux programs run on the runner and inside clean containers of
@@ -342,7 +376,7 @@ jobs:
   # main branch and only for dev/gabion/ffmpeg-*: no key is stored here.
   release:
     if: github.event.inputs.publish == 'yes'
-    needs: [revision, verify-linux, verify-macos]
+    needs: [revision, components, verify-linux, verify-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -383,20 +417,12 @@ jobs:
           sha256sum --check ./*.sha256
           [ "$(ls ./*.tar.gz | wc -l)" = "4" ] || { echo "ERROR: a release is four archives" >&2; exit 1; }
 
-      # What of FFmpeg is built in is the same on every platform, and is
-      # published beside the archives.
+      # The list of what is built in — one on every platform, which the
+      # components job held — is published beside the archives.
       - name: The list of components
         run: |
           set -euo pipefail
-          for ARCHIVE in dist/*.tar.gz; do
-            mkdir -p "listed/$(basename "${ARCHIVE}" .tar.gz)"
-            tar -xzf "${ARCHIVE}" -C "listed/$(basename "${ARCHIVE}" .tar.gz)" components.txt
-          done
-          cp "listed/ffmpeg_${FFMPEG}_linux_x64/components.txt" dist/components.txt
-          for LISTED in listed/*/components.txt; do
-            cmp dist/components.txt "${LISTED}" \
-              || { echo "ERROR: ${LISTED} differs from the Linux x64 list" >&2; exit 1; }
-          done
+          tar -xzf "dist/ffmpeg_${FFMPEG}_linux_x64.tar.gz" -C dist components.txt
 
       - name: Lay out the components
         run: bash build/maven-layout.sh dist "${REVISION}" maven

@@ -116,11 +116,14 @@ if [ -n "${MISSING}" ]; then
 fi
 
 # Everything of FFmpeg the programs carry: what was named and what it pulled in.
+# The list is the same file on every platform, so it is put in the order
+# of the bytes: sort follows the language of the machine otherwise, and
+# macOS and Alpine place a digit and an underscore differently.
 grep -E '^#define CONFIG_[A-Z0-9_]+_(PROTOCOL|DEMUXER|MUXER|DECODER|ENCODER|PARSER|BSF|FILTER|HWACCEL|INDEV|OUTDEV) 1$' \
   config_components.h \
   | sed -e 's/^#define CONFIG_//' -e 's/ 1$//' \
-  | tr '[:upper:]' '[:lower:]' \
-  | sort > "${STAGE}/components.txt"
+  | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+  | LC_ALL=C sort > "${STAGE}/components.txt"
 
 # FFmpeg names its version by what git says of the source, or by REVISION
 # when make has one — and make takes one from the environment as well. The
